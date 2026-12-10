@@ -1,136 +1,160 @@
 
-name: Build DAED for OpenWrt 25.12.6 x86_64
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Copyright (C) 2023 ImmortalWrt.org
 
-on:
-  workflow_dispatch:
-  push:
-    paths:
-      - "daed/**"
-      - ".github/workflows/build-daed.yml"
+include $(TOPDIR)/rules.mk
 
-permissions:
-  contents: read
+PKG_NAME:=daed
+PKG_VERSION:=2.1.1
+PKG_RELEASE:=1
 
-jobs:
-  build:
-    runs-on: ubuntu-24.04
+DAED_VERSION:=v2.1.1
+WING_VERSION:=b089b568649f03f909477adb6c7db25535a58782
+CORE_VERSION:=v2.1.3
 
-    env:
-      SDK_NAME: openwrt-sdk-25.12.6-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
-      SDK_SHA256: 1864152619092e781fa36a401960c8e9ae42d6a364c44ee5f0b197ca5f3c0fcc
-      PACKAGES_FEED_COMMIT: 093d551675b1119a06ef224d419905e8d6b2af1a
-      NODE_VERSION: 24.12.0
-      PNPM_VERSION: 10.24.0
+DAED_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
+PKG_BUILD_DIR:=$(DAED_BUILD_DIR)/wing
 
-    steps:
-      - name: Checkout package source
-        uses: actions/checkout@v4
+PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
+PKG_SOURCE_PROTO:=git
+PKG_SOURCE_VERSION:=b3043aa7ce07c774c65e546112aa2c7a1c12edb5
+PKG_SOURCE_URL:=https://github.com/daeuniverse/daed.git
+PKG_MIRROR_HASH:=skip
 
-      - name: Install host build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential \
-            clang \
-            llvm \
-            make \
-            git \
-            curl \
-            wget \
-            zstd \
-            file \
-            jq \
-            python3 \
-            rsync \
-            unzip \
-            xz-utils \
-            ca-certificates
+PKG_LICENSE:=AGPL-3.0-only MIT
+PKG_LICENSE_FILES:=LICENSE wing/LICENSE
+PKG_MAINTAINER:=DAED OpenWrt package
+PKG_BUILD_PARALLEL:=1
+PKG_BUILD_FLAGS:=no-mips16
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24.12.0
+PKG_BUILD_DEPENDS:=golang1.27/host
 
-      - name: Install pnpm
-        run: |
-          npm install --global pnpm@10.24.0
-          node --version
-          pnpm --version
+GO_PKG:=github.com/daeuniverse/dae-wing
+GO_PKG_TAGS:=embedallowed,trace
 
-      - name: Download and verify OpenWrt SDK
-        run: |
-          set -eux
+GO_PKG_LDFLAGS:= \
+	-s -w -buildid= \
+	-linkmode external -extldflags '-static -Wl,-s' \
+	-X '$(GO_PKG)/db.AppDescription=$(PKG_NAME) is a integration solution of dae, API and UI.'
 
-          SDK_URL="https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/${SDK_NAME}"
+GO_PKG_LDFLAGS_X:= \
+	$(GO_PKG)/db.AppName=$(PKG_NAME) \
+	$(GO_PKG)/db.AppVersion=$(DAED_VERSION)_$(WING_VERSION)_$(CORE_VERSION)
 
-          curl -fL "$SDK_URL" -o "$SDK_NAME"
+include $(INCLUDE_DIR)/package.mk
+include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk
 
-          echo "${SDK_SHA256}  ${SDK_NAME}" | sha256sum -c -
+define Package/daed/Default
+  SECTION:=net
+  CATEGORY:=Network
+  SUBMENU:=Web Servers/Proxies
+  URL:=https://github.com/daeuniverse/daed
+endef
 
-          mkdir sdk
-          tar --zstd -xf "$SDK_NAME" -C sdk --strip-components=1
+define Package/daed
+  $(call Package/daed/Default)
+  TITLE:=A Modern Dashboard For dae
+  DEPENDS:=$(GO_ARCH_DEPENDS) \
+    +ca-bundle +kmod-sched-core +kmod-sched-bpf \
+    +kmod-veth +v2ray-geoip +v2ray-geosite \
+    +@KERNEL_XDP_SOCKETS \
+    +DAED_USE_VMLINUX_BTF:vmlinux-btf
+endef
 
-      - name: Prepare OpenWrt feeds
-        working-directory: sdk
-        run: |
-          set -eux
+define Package/daed/config
+	choice
+		prompt "BTF source for CO-RE"
+		default DAED_USE_KERNEL_BTF
+		depends on PACKAGE_daed
 
-          cat > feeds.conf <<EOF
-          src-git packages https://git.openwrt.org/feed/packages.git^${PACKAGES_FEED_COMMIT}
-          EOF
+	config DAED_USE_KERNEL_BTF
+		bool "Use kernel BTF (integrated)"
+		depends on KERNEL_DEBUG_INFO_BTF
 
-          ./scripts/feeds update packages
-          ./scripts/feeds install golang1.27
+	config DAED_USE_VMLINUX_BTF
+		bool "Use vmlinux-btf package"
+	endchoice
+endef
 
-      - name: Prepare DAED package
-        run: |
-          set -eux
+define Package/daed/description
+  daed is a backend of dae, provides a method to bundle arbitrary
+  frontend, dae and geodata into one binary.
+endef
 
-          test -f daed/Makefile
-          test -f daed/files/daed.config
-          test -f daed/files/daed.init
+define Package/daed/conffiles
+/etc/daed/wing.db
+/etc/config/daed
+endef
 
-          mkdir -p sdk/package/daed
-          cp -a daed/. sdk/package/daed/
+NODE_VERSION:=v24.12.0
+NODE_DIST:=node-$(NODE_VERSION)-linux-x64
 
-      - name: Configure SDK
-        working-directory: sdk
-        run: |
-          set -eux
+define Build/Prepare
+	set -e; \
+	rm -rf $(DAED_BUILD_DIR); \
+	mkdir -p $(DAED_BUILD_DIR); \
+	$(TAR) --strip-components=1 \
+		-C $(DAED_BUILD_DIR) \
+		-xzf $(DL_DIR)/$(PKG_SOURCE); \
+	git clone https://github.com/daeuniverse/dae-wing \
+		$(PKG_BUILD_DIR); \
+	git -C $(PKG_BUILD_DIR) checkout $(WING_VERSION); \
+	git -C $(PKG_BUILD_DIR) submodule update --init --recursive; \
+	rm -rf $(PKG_BUILD_DIR)/dae-core; \
+	git clone https://github.com/daeuniverse/dae \
+		$(PKG_BUILD_DIR)/dae-core; \
+	git -C $(PKG_BUILD_DIR)/dae-core checkout 0d85246c7aec30ca02bf82fcae213587f162de5c; \
+	git -C $(PKG_BUILD_DIR)/dae-core submodule update --init --recursive; \
+	cd $(DAED_BUILD_DIR); \
+	test -f package.json; \
+	test -f pnpm-lock.yaml; \
+	pnpm install --frozen-lockfile; \
+	pnpm build --filter daed; \
+	test -d apps/web/dist; \
+	mkdir -p $(PKG_BUILD_DIR)/webrender/web; \
+	cp -rf apps/web/dist/. $(PKG_BUILD_DIR)/webrender/web/; \
+	find $(PKG_BUILD_DIR)/webrender/web \
+		-name "*.map" -type f -delete; \
+	find $(PKG_BUILD_DIR)/webrender/web \
+		-type f -size +4k \
+		! -name "*.gz" ! -name "*.woff" ! -name "*.woff2" \
+		-exec sh -c '\
+			for file do \
+				gzip -9 -k "$$file"; \
+				if [ "$$(stat -c %s "$$file")" -lt "$$(stat -c %s "$$file.gz")" ]; then \
+					rm "$$file.gz"; \
+				else \
+					rm "$$file"; \
+				fi; \
+			done' sh {} +;
+endef
 
-          echo "CONFIG_PACKAGE_daed=m" >> .config
-          make defconfig
+define Build/Compile
+	set -e; \
+	cd $(PKG_BUILD_DIR); \
+	export PATH="$(STAGING_DIR_HOSTPKG)/lib/go-$(GO_HOST_VERSION)/bin:$$PATH"; \
+	export GOEXPERIMENT="$$(cd dae-core && $(MAKE) -s print-goexperiment)"; \
+	test -n "$$GOEXPERIMENT"; \
+	test -n "$$(command -v clang)"; \
+	test -n "$$(command -v llvm-strip)"; \
+	CLANG="$$(command -v clang)" \
+	STRIP="$$(command -v llvm-strip)" \
+	$(MAKE) deps; \
+	$(call GoPackage/Build/Compile)
+endef
 
-          grep -E '^CONFIG_PACKAGE_daed=' .config
+define Package/daed/install
+	$(call GoPackage/Package/Install/Bin,$(PKG_INSTALL_DIR))
+	$(INSTALL_DIR) $(1)/usr/bin
+	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/dae-wing $(1)/usr/bin/daed
 
-      - name: Build DAED APK
-        working-directory: sdk
-        env:
-          FORCE_UNSAFE_CONFIGURE: "1"
-        run: |
-          set -eux
+	$(INSTALL_DIR) $(1)/etc/config
+	$(INSTALL_CONF) $(CURDIR)/files/daed.config $(1)/etc/config/daed
 
-          make package/daed/compile V=s
+	$(INSTALL_DIR) $(1)/etc/init.d
+	$(INSTALL_BIN) $(CURDIR)/files/daed.init $(1)/etc/init.d/daed
+endef
 
-          mkdir -p "$GITHUB_WORKSPACE/dist"
-
-          find bin/packages -type f -name 'daed_*.apk' \
-            -exec cp -v {} "$GITHUB_WORKSPACE/dist/" \;
-
-          test -n "$(find "$GITHUB_WORKSPACE/dist" -type f -name '*.apk' -print -quit)"
-
-      - name: Inspect APK
-        run: |
-          set -eux
-
-          find dist -maxdepth 1 -type f -name '*.apk' -print
-          sha256sum dist/*.apk
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: daed-openwrt-25.12.6-x86_64
-          path: dist/*.apk
-          if-no-files-found: error
-          retention-days: 30
-
+$(eval $(call GoBinPackage,daed))
+$(eval $(call BuildPackage,daed))
