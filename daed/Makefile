@@ -1,3 +1,4 @@
+
 # SPDX-License-Identifier: GPL-2.0-only
 #
 # Copyright (C) 2023 ImmortalWrt.org
@@ -20,6 +21,7 @@ PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_VERSION:=b3043aa7ce07c774c65e546112aa2c7a1c12edb5
 PKG_SOURCE_URL:=https://github.com/daeuniverse/daed.git
+PKG_SOURCE_SUBMODULES:=skip
 PKG_MIRROR_HASH:=skip
 
 PKG_LICENSE:=AGPL-3.0-only MIT
