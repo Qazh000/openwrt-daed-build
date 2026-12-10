@@ -1,4 +1,3 @@
-
 # SPDX-License-Identifier: GPL-2.0-only
 #
 # Copyright (C) 2023 ImmortalWrt.org
@@ -12,6 +11,7 @@ PKG_RELEASE:=1
 DAED_VERSION:=v2.1.1
 WING_VERSION:=b089b568649f03f909477adb6c7db25535a58782
 CORE_VERSION:=v2.1.3
+CORE_COMMIT:=0d85246c7aec30ca02bf82fcae213587f162de5c
 
 DAED_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
 PKG_BUILD_DIR:=$(DAED_BUILD_DIR)/wing
@@ -92,31 +92,35 @@ NODE_DIST:=node-$(NODE_VERSION)-linux-x64
 
 define Build/Prepare
 	set -e; \
-	rm -rf $(DAED_BUILD_DIR); \
-	mkdir -p $(DAED_BUILD_DIR); \
+	rm -rf "$(DAED_BUILD_DIR)"; \
+	mkdir -p "$(DAED_BUILD_DIR)"; \
 	$(TAR) --strip-components=1 \
-		-C $(DAED_BUILD_DIR) \
-		-xzf $(DL_DIR)/$(PKG_SOURCE); \
+		-C "$(DAED_BUILD_DIR)" \
+		-xzf "$(DL_DIR)/$(PKG_SOURCE)"; \
+	test -f "$(DAED_BUILD_DIR)/.gitmodules"; \
+	grep -q 'path = wing' "$(DAED_BUILD_DIR)/.gitmodules"; \
+	rm -rf "$(PKG_BUILD_DIR)"; \
 	git clone https://github.com/daeuniverse/dae-wing \
-		$(PKG_BUILD_DIR); \
-	git -C $(PKG_BUILD_DIR) checkout $(WING_VERSION); \
-	git -C $(PKG_BUILD_DIR) submodule update --init --recursive; \
-	rm -rf $(PKG_BUILD_DIR)/dae-core; \
-	git clone https://github.com/daeuniverse/dae \
-		$(PKG_BUILD_DIR)/dae-core; \
-	git -C $(PKG_BUILD_DIR)/dae-core checkout 0d85246c7aec30ca02bf82fcae213587f162de5c; \
-	git -C $(PKG_BUILD_DIR)/dae-core submodule update --init --recursive; \
-	cd $(DAED_BUILD_DIR); \
+		"$(PKG_BUILD_DIR)"; \
+	git -C "$(PKG_BUILD_DIR)" checkout --detach "$(WING_VERSION)"; \
+	test "$$(git -C "$(PKG_BUILD_DIR)" rev-parse HEAD)" = "$(WING_VERSION)"; \
+	git -C "$(PKG_BUILD_DIR)" submodule update --init --recursive; \
+	git -C "$(PKG_BUILD_DIR)/dae-core" fetch origin \
+		refs/tags/$(CORE_VERSION):refs/tags/$(CORE_VERSION); \
+	git -C "$(PKG_BUILD_DIR)/dae-core" checkout --detach "$(CORE_COMMIT)"; \
+	test "$$(git -C "$(PKG_BUILD_DIR)/dae-core" rev-parse HEAD)" = "$(CORE_COMMIT)"; \
+	git -C "$(PKG_BUILD_DIR)/dae-core" submodule update --init --recursive; \
+	cd "$(DAED_BUILD_DIR)"; \
 	test -f package.json; \
 	test -f pnpm-lock.yaml; \
 	pnpm install --frozen-lockfile; \
 	pnpm build --filter daed; \
 	test -d apps/web/dist; \
-	mkdir -p $(PKG_BUILD_DIR)/webrender/web; \
-	cp -rf apps/web/dist/. $(PKG_BUILD_DIR)/webrender/web/; \
-	find $(PKG_BUILD_DIR)/webrender/web \
+	mkdir -p "$(PKG_BUILD_DIR)/webrender/web"; \
+	cp -rf apps/web/dist/. "$(PKG_BUILD_DIR)/webrender/web/"; \
+	find "$(PKG_BUILD_DIR)/webrender/web" \
 		-name "*.map" -type f -delete; \
-	find $(PKG_BUILD_DIR)/webrender/web \
+	find "$(PKG_BUILD_DIR)/webrender/web" \
 		-type f -size +4k \
 		! -name "*.gz" ! -name "*.woff" ! -name "*.woff2" \
 		-exec sh -c '\
@@ -132,7 +136,7 @@ endef
 
 define Build/Compile
 	set -e; \
-	cd $(PKG_BUILD_DIR); \
+	cd "$(PKG_BUILD_DIR)"; \
 	export PATH="$(STAGING_DIR_HOSTPKG)/lib/go-$(GO_HOST_VERSION)/bin:$$PATH"; \
 	export GOEXPERIMENT="$$(cd dae-core && $(MAKE) -s print-goexperiment)"; \
 	test -n "$$GOEXPERIMENT"; \
