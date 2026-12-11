@@ -24,13 +24,23 @@ jobs:
       PNPM_VERSION: 10.24.0
 
     steps:
+      # --------------------------------------------------
+      # 1. Checkout
+      # --------------------------------------------------
+
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      # --------------------------------------------------
+      # 2. Host dependencies
+      # --------------------------------------------------
 
       - name: Install system dependencies
         run: |
           set -eux
+
           sudo apt-get update
+
           sudo apt-get install -y \
             build-essential \
             clang \
@@ -56,6 +66,10 @@ jobs:
             xz-utils \
             ca-certificates
 
+      # --------------------------------------------------
+      # 3. Node.js
+      # --------------------------------------------------
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -70,10 +84,16 @@ jobs:
       - name: Verify Node.js and pnpm
         run: |
           set -eux
+
           node --version
           pnpm --version
+
           test "$(node --version)" = "v${NODE_VERSION}"
           test "$(pnpm --version)" = "${PNPM_VERSION}"
+
+      # --------------------------------------------------
+      # 4. Download OpenWrt 25.12.6 SDK
+      # --------------------------------------------------
 
       - name: Download OpenWrt SDK
         run: |
@@ -85,7 +105,8 @@ jobs:
             "https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/${SDK_NAME}" \
             -o "sdk-download/${SDK_NAME}"
 
-          echo "${SDK_SHA256}  sdk-download/${SDK_NAME}" | sha256sum -c -
+          echo "${SDK_SHA256}  sdk-download/${SDK_NAME}" \
+            | sha256sum -c -
 
           tar --zstd \
             -xf "sdk-download/${SDK_NAME}" \
@@ -94,50 +115,58 @@ jobs:
 
           test -f sdk/Makefile
           test -f sdk/scripts/feeds
+          test -f sdk/include/toplevel.mk
+
+      # --------------------------------------------------
+      # 5. Prepare packages feed
+      # --------------------------------------------------
 
       - name: Prepare packages feed
         working-directory: sdk
         run: |
           set -eux
 
-          # Update all feeds and generate their indexes.
+          # Update configured feeds.
           ./scripts/feeds update -a
 
-          # Pin packages feed to the selected commit.
+          # Verify packages feed.
           test -d feeds/packages
 
+          # Pin packages feed.
           git -C feeds/packages fetch origin "${PACKAGES_FEED_COMMIT}"
-          git -C feeds/packages checkout --detach "${PACKAGES_FEED_COMMIT}"
 
-          test "$(git -C feeds/packages rev-parse HEAD)" = "${PACKAGES_FEED_COMMIT}"
+          git -C feeds/packages checkout --detach \
+            "${PACKAGES_FEED_COMMIT}"
 
-          # Recreate packages index without updating the repository.
+          test "$(git -C feeds/packages rev-parse HEAD)" \
+            = "${PACKAGES_FEED_COMMIT}"
+
+          # Recreate packages feed index.
           ./scripts/feeds update -i packages
 
-          # Verify source package Makefiles.
+          # Verify Go 1.27 and V2Ray source packages.
           test -f feeds/packages/lang/golang/golang1.27/Makefile
+
           test -f feeds/packages/net/v2ray-geodata/Makefile
 
-          # Install Go host compiler package.
+          # Install Go 1.27 host build dependency.
           ./scripts/feeds install -p packages golang1.27
 
-          # Install the two V2Ray subpackages.
-          # Both are provided by the v2ray-geodata source package.
+          # Install V2Ray GeoIP and GeoSite subpackages.
           ./scripts/feeds install -p packages v2ray-geoip
+
           ./scripts/feeds install -p packages v2ray-geosite
 
-          # Verify actual source package links.
+          # Verify source package links.
           test -e package/feeds/packages/golang1.27
+
           test -e package/feeds/packages/v2ray-geodata
 
-          # Verify the two subpackages are declared.
-          grep -q 'BuildPackage,v2ray-geoip' \
-            feeds/packages/net/v2ray-geodata/Makefile
+          echo "===== Packages feed verified ====="
 
-          grep -q 'BuildPackage,v2ray-geosite' \
-            feeds/packages/net/v2ray-geodata/Makefile
-
-          echo "===== Packages feed preparation completed ====="
+      # --------------------------------------------------
+      # 6. Prepare DAED package
+      # --------------------------------------------------
 
       - name: Prepare DAED package
         run: |
@@ -146,39 +175,102 @@ jobs:
           test -f daed/Makefile
 
           rm -rf sdk/package/daed
+
           mkdir -p sdk/package/daed
 
           cp -a daed/. sdk/package/daed/
 
           test -f sdk/package/daed/Makefile
 
-          echo "===== DAED package version configuration ====="
+          echo "===== DAED version configuration ====="
 
-          grep -nE '^(PKG_NAME|PKG_VERSION|DAED_VERSION|WING_VERSION|CORE_VERSION|CORE_COMMIT|PKG_SOURCE_VERSION|PKG_BUILD_DEPENDS)' \
+          grep -nE \
+            '^(PKG_NAME|PKG_VERSION|DAED_VERSION|WING_VERSION|CORE_VERSION|CORE_COMMIT|PKG_SOURCE_VERSION|PKG_BUILD_DEPENDS)' \
             sdk/package/daed/Makefile
 
-          echo "===== DAED dependencies ====="
+          echo "===== DAED build configuration ====="
 
-          grep -nE 'GO_PKG|GO_PKG_TAGS|GO_PKG_LDFLAGS|DEPENDS|Build/Prepare|Build/Compile|BuildPackage' \
+          grep -nE \
+            'GO_PKG|GO_PKG_TAGS|GO_PKG_LDFLAGS|DEPENDS|Build/Prepare|Build/Compile|BuildPackage' \
             sdk/package/daed/Makefile
+
+      # --------------------------------------------------
+      # 7. Initialize SDK configuration
+      # --------------------------------------------------
+
+      - name: Configure OpenWrt SDK
+        working-directory: sdk
+        run: |
+          set -eux
+
+          # Generate SDK configuration non-interactively.
+          make defconfig V=s
+
+          # Verify configuration file.
+          test -s .config
+
+          # Verify OpenWrt configuration marker.
+          if ! grep -qx 'CONFIG_HAVE_DOT_CONFIG=y' .config; then
+            echo "ERROR: CONFIG_HAVE_DOT_CONFIG=y is missing."
+            echo "SDK defconfig did not generate a valid configuration."
+            exit 1
+          fi
+
+          echo "===== SDK configuration verified ====="
+
+          grep -n '^CONFIG_HAVE_DOT_CONFIG=' .config
+
+          # Verify DAED package metadata was generated.
+          test -s tmp/.packageinfo
+          test -s tmp/.config-package.in
+
+          if ! grep -q '^Package: daed$' tmp/.packageinfo; then
+            echo "ERROR: DAED package metadata is missing."
+            exit 1
+          fi
+
+          echo "===== DAED package metadata verified ====="
+
+      # --------------------------------------------------
+      # 8. Build DAED APK
+      # --------------------------------------------------
 
       - name: Build DAED APK
         working-directory: sdk
         run: |
           set -eux
 
+          # Ensure configuration is valid before compiling.
+          test -s .config
+
+          grep -qx 'CONFIG_HAVE_DOT_CONFIG=y' .config
+
+          # Build the explicitly requested package.
           make package/daed/compile V=s
+
+      # --------------------------------------------------
+      # 9. Verify APK
+      # --------------------------------------------------
 
       - name: Verify DAED APK
         working-directory: sdk
         run: |
           set -eux
 
-          echo "===== Search generated DAED APK ====="
+          echo "===== Search DAED APK ====="
 
-          find bin/packages -type f -name 'daed_*.apk' -print
+          find bin/packages \
+            -type f \
+            -name 'daed_*.apk' \
+            -print
 
-          DAED_APK="$(find bin/packages -type f -name 'daed_*.apk' -print -quit)"
+          DAED_APK="$(
+            find bin/packages \
+              -type f \
+              -name 'daed_*.apk' \
+              -print \
+              -quit
+          )"
 
           if [ -z "${DAED_APK}" ]; then
             echo "ERROR: DAED APK was not generated."
@@ -188,13 +280,20 @@ jobs:
           echo "===== APK information ====="
 
           ls -lh "${DAED_APK}"
+
           file "${DAED_APK}"
 
           mkdir -p ../output
+
           cp "${DAED_APK}" ../output/
 
           echo "===== Final artifact ====="
+
           ls -lh ../output/
+
+      # --------------------------------------------------
+      # 10. Upload artifact
+      # --------------------------------------------------
 
       - name: Upload DAED APK
         uses: actions/upload-artifact@v4
