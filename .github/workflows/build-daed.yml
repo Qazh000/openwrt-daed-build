@@ -1,3 +1,4 @@
+```yaml
 name: Build DAED for OpenWrt 25.12.6 x86_64
 
 on:
@@ -13,6 +14,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
 
     env:
       SDK_NAME: openwrt-sdk-25.12.6-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
@@ -22,28 +24,38 @@ jobs:
       PNPM_VERSION: 10.24.0
 
     steps:
-      - name: Checkout package source
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install host build dependencies
+      - name: Install system dependencies
         run: |
           set -eux
 
           sudo apt-get update
+
           sudo apt-get install -y \
             build-essential \
             clang \
-            llvm \
-            make \
+            flex \
+            bison \
+            g++ \
+            gawk \
+            gcc-multilib \
+            g++-multilib \
+            gettext \
             git \
+            libncurses-dev \
+            libssl-dev \
+            python3 \
+            python3-distutils \
+            python3-setuptools \
+            rsync \
+            unzip \
+            zlib1g-dev \
+            file \
             curl \
             wget \
             zstd \
-            file \
-            jq \
-            python3 \
-            rsync \
-            unzip \
             xz-utils \
             ca-certificates
 
@@ -52,97 +64,185 @@ jobs:
         with:
           node-version: 24.12.0
 
-      - name: Install pnpm
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+          run_install: false
+
+      - name: Verify Node.js and pnpm
         run: |
           set -eux
 
-          npm install --global "pnpm@${PNPM_VERSION}"
           node --version
           pnpm --version
 
           test "$(node --version)" = "v${NODE_VERSION}"
           test "$(pnpm --version)" = "${PNPM_VERSION}"
 
-      - name: Download and verify OpenWrt SDK
+      - name: Download OpenWrt SDK
         run: |
           set -eux
 
-          SDK_URL="https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/${SDK_NAME}"
+          mkdir -p sdk-download sdk
 
-          curl -fL "$SDK_URL" -o "$SDK_NAME"
+          curl -fL \
+            "https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/${SDK_NAME}" \
+            -o "sdk-download/${SDK_NAME}"
 
-          echo "${SDK_SHA256}  ${SDK_NAME}" | sha256sum -c -
+          echo "${SDK_SHA256}  sdk-download/${SDK_NAME}" | sha256sum -c -
 
-          mkdir sdk
-          tar --zstd -xf "$SDK_NAME" -C sdk --strip-components=1
+          tar --zstd \
+            -xf "sdk-download/${SDK_NAME}" \
+            -C sdk \
+            --strip-components=1
 
-      - name: Prepare OpenWrt feeds
+      - name: Prepare packages feed
         working-directory: sdk
         run: |
           set -eux
 
-          cat > feeds.conf <<EOF
-          src-git packages https://git.openwrt.org/feed/packages.git^${PACKAGES_FEED_COMMIT}
-          EOF
-
+          echo "===== Update packages feed ====="
           ./scripts/feeds update packages
 
+          echo "===== Verify packages feed ====="
+          test -d feeds/packages
+          test -d feeds/packages/lang/golang
+
+          echo "===== Checkout pinned packages feed commit ====="
+          git -C feeds/packages fetch origin "${PACKAGES_FEED_COMMIT}"
+          git -C feeds/packages checkout --detach "${PACKAGES_FEED_COMMIT}"
+
           test "$(git -C feeds/packages rev-parse HEAD)" = "${PACKAGES_FEED_COMMIT}"
+
+          echo "===== Verify Go 1.27 package ====="
           test -f feeds/packages/lang/golang/golang1.27/Makefile
 
-          ./scripts/feeds install golang1.27
+          grep -nE '^(PKG_NAME|PKG_VERSION|PKG_RELEASE)' \
+            feeds/packages/lang/golang/golang1.27/Makefile
 
-          test -f package/feeds/packages/golang1.27/Makefile
+          echo "===== Install Go 1.27 host package ====="
+          ./scripts/feeds install -p packages golang1.27
+
+          test -d package/feeds/packages/golang1.27
 
       - name: Prepare DAED package
         run: |
           set -eux
 
           test -f daed/Makefile
-          test -f daed/files/daed.config
-          test -f daed/files/daed.init
 
+          rm -rf sdk/package/daed
           mkdir -p sdk/package/daed
+
           cp -a daed/. sdk/package/daed/
+
+          test -f sdk/package/daed/Makefile
+
+          echo "===== DAED package version configuration ====="
+          grep -nE '^(PKG_NAME|PKG_VERSION|DAED_VERSION|WING_VERSION|CORE_VERSION|CORE_COMMIT|PKG_SOURCE_VERSION|PKG_BUILD_DEPENDS)' \
+            sdk/package/daed/Makefile
 
       - name: Configure SDK
         working-directory: sdk
         run: |
           set -eux
 
-          echo "CONFIG_PACKAGE_daed=m" >> .config
-          make defconfig
+          echo "===== 1. Verify DAED Makefile ====="
+          test -f package/daed/Makefile
 
-          grep -qx 'CONFIG_PACKAGE_daed=m' .config
+          echo "===== 2. Generate OpenWrt package metadata ====="
+          make defconfig V=s
+
+          echo "===== 3. DAED package metadata ====="
+          if grep -q '^Package: daed$' tmp/.packageinfo; then
+            grep -n -A 35 -B 2 '^Package: daed$' tmp/.packageinfo
+          else
+            echo "ERROR: DAED package is missing from tmp/.packageinfo"
+            exit 1
+          fi
+
+          echo "===== 4. DAED Kconfig definition ====="
+          if grep -q '^config PACKAGE_daed$' tmp/.config-package.in; then
+            grep -n -A 25 -B 5 '^config PACKAGE_daed$' tmp/.config-package.in
+          else
+            echo "ERROR: DAED Kconfig entry was not generated"
+            exit 1
+          fi
+
+          echo "===== 5. DAED Kconfig dependencies ====="
+          grep -n -A 25 -B 5 'PACKAGE_daed' tmp/.config-package.in || true
+
+          echo "===== 6. Current DAED config before selection ====="
+          grep -nE '(^CONFIG_PACKAGE_daed=|^# CONFIG_PACKAGE_daed is not set)' \
+            .config || true
+
+          echo "===== 7. Remove old DAED config entries ====="
+          sed -i \
+            -e '/^CONFIG_PACKAGE_daed=/d' \
+            -e '/^# CONFIG_PACKAGE_daed is not set$/d' \
+            .config
+
+          echo 'CONFIG_PACKAGE_daed=m' >> .config
+
+          echo "===== 8. Run defconfig ====="
+          make defconfig V=s
+
+          echo "===== 9. Final DAED config ====="
+          grep -nE '(^CONFIG_PACKAGE_daed=|^# CONFIG_PACKAGE_daed is not set)' \
+            .config || true
+
+          echo "===== 10. Check relevant kernel configuration ====="
+          grep -nE '^(CONFIG_KERNEL_XDP_SOCKETS=|# CONFIG_KERNEL_XDP_SOCKETS is not set|CONFIG_PACKAGE_vmlinux-btf=|# CONFIG_PACKAGE_vmlinux-btf is not set)' \
+            .config || true
+
+          echo "===== 11. Verify DAED module selection ====="
+          if ! grep -qx 'CONFIG_PACKAGE_daed=m' .config; then
+            echo "ERROR: CONFIG_PACKAGE_daed=m was not preserved by defconfig."
+            echo "The diagnostic information above is required to identify the cause."
+            exit 1
+          fi
+
+          echo "===== DAED module selection verified ====="
 
       - name: Build DAED APK
         working-directory: sdk
-        env:
-          FORCE_UNSAFE_CONFIGURE: "1"
         run: |
           set -eux
 
           make package/daed/compile V=s
 
-          mkdir -p "$GITHUB_WORKSPACE/dist"
-
-          find bin/packages -type f -name 'daed_*.apk' \
-            -exec cp -v {} "$GITHUB_WORKSPACE/dist/" \;
-
-          test -n "$(find "$GITHUB_WORKSPACE/dist" -type f -name '*.apk' -print -quit)"
-
-      - name: Inspect APK
+      - name: Verify DAED APK
+        working-directory: sdk
         run: |
           set -eux
 
-          find dist -maxdepth 1 -type f -name '*.apk' -print
-          sha256sum dist/*.apk
-          file dist/*.apk
+          echo "===== Search for DAED APK ====="
 
-      - name: Upload APK
+          find bin/packages -type f -name 'daed_*.apk' -print
+
+          DAED_APK="$(find bin/packages -type f -name 'daed_*.apk' -print -quit)"
+
+          if [ -z "${DAED_APK}" ]; then
+            echo "ERROR: DAED APK was not generated."
+            exit 1
+          fi
+
+          echo "===== APK information ====="
+          ls -lh "${DAED_APK}"
+          file "${DAED_APK}"
+
+          mkdir -p ../output
+          cp "${DAED_APK}" ../output/
+
+          echo "===== Output files ====="
+          ls -lh ../output/
+
+      - name: Upload DAED APK
         uses: actions/upload-artifact@v4
         with:
           name: daed-openwrt-25.12.6-x86_64
-          path: dist/*.apk
+          path: output/*.apk
           if-no-files-found: error
           retention-days: 30
+```
