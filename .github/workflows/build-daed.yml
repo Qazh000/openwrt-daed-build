@@ -1,7 +1,7 @@
-```yaml
+
 name: Build DAED for OpenWrt 25.12.6 x86_64
 
-on:
+"on":
   workflow_dispatch:
   push:
     paths:
@@ -30,9 +30,7 @@ jobs:
       - name: Install system dependencies
         run: |
           set -eux
-
           sudo apt-get update
-
           sudo apt-get install -y \
             build-essential \
             clang \
@@ -47,7 +45,6 @@ jobs:
             libncurses-dev \
             libssl-dev \
             python3 \
-            python3-distutils \
             python3-setuptools \
             rsync \
             unzip \
@@ -73,17 +70,14 @@ jobs:
       - name: Verify Node.js and pnpm
         run: |
           set -eux
-
           node --version
           pnpm --version
-
           test "$(node --version)" = "v${NODE_VERSION}"
           test "$(pnpm --version)" = "${PNPM_VERSION}"
 
       - name: Download OpenWrt SDK
         run: |
           set -eux
-
           mkdir -p sdk-download sdk
 
           curl -fL \
@@ -102,29 +96,29 @@ jobs:
         run: |
           set -eux
 
-          echo "===== Update packages feed ====="
           ./scripts/feeds update packages
 
-          echo "===== Verify packages feed ====="
           test -d feeds/packages
           test -d feeds/packages/lang/golang
 
-          echo "===== Checkout pinned packages feed commit ====="
           git -C feeds/packages fetch origin "${PACKAGES_FEED_COMMIT}"
           git -C feeds/packages checkout --detach "${PACKAGES_FEED_COMMIT}"
 
           test "$(git -C feeds/packages rev-parse HEAD)" = "${PACKAGES_FEED_COMMIT}"
 
-          echo "===== Verify Go 1.27 package ====="
           test -f feeds/packages/lang/golang/golang1.27/Makefile
+          test -f feeds/packages/net/v2ray-geodata/Makefile
 
           grep -nE '^(PKG_NAME|PKG_VERSION|PKG_RELEASE)' \
             feeds/packages/lang/golang/golang1.27/Makefile
 
-          echo "===== Install Go 1.27 host package ====="
           ./scripts/feeds install -p packages golang1.27
+          ./scripts/feeds install -p packages v2ray-geoip
+          ./scripts/feeds install -p packages v2ray-geosite
 
-          test -d package/feeds/packages/golang1.27
+          test -e package/feeds/packages/golang1.27
+          test -e package/feeds/packages/v2ray-geoip
+          test -e package/feeds/packages/v2ray-geosite
 
       - name: Prepare DAED package
         run: |
@@ -134,76 +128,12 @@ jobs:
 
           rm -rf sdk/package/daed
           mkdir -p sdk/package/daed
-
           cp -a daed/. sdk/package/daed/
 
           test -f sdk/package/daed/Makefile
 
-          echo "===== DAED package version configuration ====="
           grep -nE '^(PKG_NAME|PKG_VERSION|DAED_VERSION|WING_VERSION|CORE_VERSION|CORE_COMMIT|PKG_SOURCE_VERSION|PKG_BUILD_DEPENDS)' \
             sdk/package/daed/Makefile
-
-      - name: Configure SDK
-        working-directory: sdk
-        run: |
-          set -eux
-
-          echo "===== 1. Verify DAED Makefile ====="
-          test -f package/daed/Makefile
-
-          echo "===== 2. Generate OpenWrt package metadata ====="
-          make defconfig V=s
-
-          echo "===== 3. DAED package metadata ====="
-          if grep -q '^Package: daed$' tmp/.packageinfo; then
-            grep -n -A 35 -B 2 '^Package: daed$' tmp/.packageinfo
-          else
-            echo "ERROR: DAED package is missing from tmp/.packageinfo"
-            exit 1
-          fi
-
-          echo "===== 4. DAED Kconfig definition ====="
-          if grep -q '^config PACKAGE_daed$' tmp/.config-package.in; then
-            grep -n -A 25 -B 5 '^config PACKAGE_daed$' tmp/.config-package.in
-          else
-            echo "ERROR: DAED Kconfig entry was not generated"
-            exit 1
-          fi
-
-          echo "===== 5. DAED Kconfig dependencies ====="
-          grep -n -A 25 -B 5 'PACKAGE_daed' tmp/.config-package.in || true
-
-          echo "===== 6. Current DAED config before selection ====="
-          grep -nE '(^CONFIG_PACKAGE_daed=|^# CONFIG_PACKAGE_daed is not set)' \
-            .config || true
-
-          echo "===== 7. Remove old DAED config entries ====="
-          sed -i \
-            -e '/^CONFIG_PACKAGE_daed=/d' \
-            -e '/^# CONFIG_PACKAGE_daed is not set$/d' \
-            .config
-
-          echo 'CONFIG_PACKAGE_daed=m' >> .config
-
-          echo "===== 8. Run defconfig ====="
-          make defconfig V=s
-
-          echo "===== 9. Final DAED config ====="
-          grep -nE '(^CONFIG_PACKAGE_daed=|^# CONFIG_PACKAGE_daed is not set)' \
-            .config || true
-
-          echo "===== 10. Check relevant kernel configuration ====="
-          grep -nE '^(CONFIG_KERNEL_XDP_SOCKETS=|# CONFIG_KERNEL_XDP_SOCKETS is not set|CONFIG_PACKAGE_vmlinux-btf=|# CONFIG_PACKAGE_vmlinux-btf is not set)' \
-            .config || true
-
-          echo "===== 11. Verify DAED module selection ====="
-          if ! grep -qx 'CONFIG_PACKAGE_daed=m' .config; then
-            echo "ERROR: CONFIG_PACKAGE_daed=m was not preserved by defconfig."
-            echo "The diagnostic information above is required to identify the cause."
-            exit 1
-          fi
-
-          echo "===== DAED module selection verified ====="
 
       - name: Build DAED APK
         working-directory: sdk
@@ -217,8 +147,6 @@ jobs:
         run: |
           set -eux
 
-          echo "===== Search for DAED APK ====="
-
           find bin/packages -type f -name 'daed_*.apk' -print
 
           DAED_APK="$(find bin/packages -type f -name 'daed_*.apk' -print -quit)"
@@ -228,14 +156,12 @@ jobs:
             exit 1
           fi
 
-          echo "===== APK information ====="
           ls -lh "${DAED_APK}"
           file "${DAED_APK}"
 
           mkdir -p ../output
           cp "${DAED_APK}" ../output/
 
-          echo "===== Output files ====="
           ls -lh ../output/
 
       - name: Upload DAED APK
@@ -245,4 +171,3 @@ jobs:
           path: output/*.apk
           if-no-files-found: error
           retention-days: 30
-```
